@@ -10,8 +10,8 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
-import { assert, test, report, withTempDir, PACKAGE_ROOT } from './lib/harness.mjs'
+import { spawn, spawnSync } from 'node:child_process'
+import { assert, test, report, withTempDir, PACKAGE_ROOT, runConcurrent } from './lib/harness.mjs'
 import { NIUBASH_FACES, niubashFacePath } from '../lib/niubash/faces.js'
 import { NIUBASH_PIN } from '../lib/cli/niubash-payload.js'
 
@@ -28,19 +28,27 @@ const base = process.env.DSH_OPS_TEST_NIUBASH ? path.dirname(process.env.DSH_OPS
 const winuxcmd = path.join(base, 'winuxcmd', 'usr', 'bin', 'winuxcmd.exe')
 const live = process.platform === 'win32' && fs.existsSync(winuxcmd)
 
-await test('every generated face dispatches inside winuxcmd, not to command-not-found', () => {
+function probeFace(executable, face) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, [face], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const timer = setTimeout(() => { try { child.kill() } catch {} }, 5000)
+    child.once('error', error => { clearTimeout(timer); reject(error) })
+    child.once('close', status => { clearTimeout(timer); resolve(status) })
+  })
+}
+
+await test('every generated face dispatches inside winuxcmd, not to command-not-found', async () => {
   if (!live) {
     console.log('  note: no staged winuxcmd on this host; the live probe needs the frozen payload')
     return
   }
   const generated = NIUBASH_FACES.map(niubashFacePath).filter(name => !Object.hasOwn(NIUBASH_PIN.files, name))
   const missing = []
-  for (const name of generated) {
+  await runConcurrent(generated.map(name => async () => {
     const face = path.basename(name, '.exe')
-    const probe = spawnSync(winuxcmd, [face],
-      { timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })
-    if (probe.status === 127) missing.push(face)
-  }
+    const status = await probeFace(winuxcmd, face)
+    if (status === 127) missing.push(face)
+  }), 6)
   assert.deepEqual(missing, [], 'each generated face must be a real winuxcmd applet')
 })
 

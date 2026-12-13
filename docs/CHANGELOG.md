@@ -7,6 +7,8 @@ this package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+- Remove the repository-only `bench/` harness, its tests, workflows and docs, and speed up `npm run verify` by probing Windows fixture ownership once in `test/run.mjs`, sharing `NODE_COMPILE_CACHE` across suite subprocesses, and linking read-only fixture directories in `test/build.test.mjs` and `test/install-channel.test.mjs`.
+- 移除仓库专用的 `bench/` 基准测试套件及其测试、工作流和文档；并通过在 `test/run.mjs` 中单次探测 Windows 临时目录归属、在测试子进程间共享 `NODE_COMPILE_CACHE` 以及在 `test/build.test.mjs` 和 `test/install-channel.test.mjs` 中链接只读夹具目录来加速 `npm run verify`。
 - Respect scoped tool visibility and conditional registration on the DSH 0.3 registry (#1147).
 - 在 DSH 0.3 工具注册表上按作用域查询工具，并保留条件注册限制（#1147）。
 - Preserve the written file's own `LastWriteTime` on Windows: an atomic replace no longer restores the pre-edit timestamp, so equal-length edits advance mtime and Git or Python no longer reuses stale bytes (#1070, #1072).

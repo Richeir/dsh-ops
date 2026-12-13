@@ -101,7 +101,7 @@ export async function mountPlugin({ ctx, config = {}, timeoutMs = 10_000, expect
     const names = publicToolNames(ctx)
     if (names.length >= expectTools) return { fiber, tools: names }
     if (Date.now() > deadline) throw new Error(`mount timed out after ${timeoutMs}ms: expected ${expectTools} tools, got ${names.join(', ')}`)
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await new Promise((resolve) => setTimeout(resolve, 10))
   }
 }
 

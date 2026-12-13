@@ -15,19 +15,29 @@ import { spawnSync } from 'node:child_process'
 import { assert, PACKAGE_ROOT, report, test, withTempDir } from './lib/harness.mjs'
 
 /** Everything the validator reads: built `lib/`, the gates, payloads and manifests. */
-const PUBLISHED = ['lib', 'scripts', 'locale', 'licenses', 'dsh-plugin.json', 'cordis.patch.yml', 'presets',
+const PUBLISHED_DIRS = ['lib', 'locale', 'licenses', 'presets']
+const PUBLISHED_COPIES = ['scripts', 'dsh-plugin.json', 'cordis.patch.yml',
   'package.json', 'LICENSE', 'NOTICE', 'README.md', 'README.en.md',
   'docs/PROVENANCE.md', 'docs/CHANGELOG.md', 'docs/assets/icon.png']
 
 /** Stage a copy of the package the validator can run against, dependencies included. */
 function fixture(root) {
-  for (const entry of PUBLISHED) {
+  const dirType = process.platform === 'win32' ? 'junction' : 'dir'
+  for (const entry of [...PUBLISHED_DIRS, 'node_modules']) {
     const from = path.join(PACKAGE_ROOT, entry)
-    fs.mkdirSync(path.dirname(path.join(root, entry)), { recursive: true })
-    fs.cpSync(from, path.join(root, entry), { recursive: true })
+    const to = path.join(root, entry)
+    try {
+      fs.symlinkSync(from, to, dirType)
+    } catch {
+      fs.cpSync(from, to, { recursive: true })
+    }
   }
-  fs.symlinkSync(path.join(PACKAGE_ROOT, 'node_modules'), path.join(root, 'node_modules'),
-    process.platform === 'win32' ? 'junction' : 'dir')
+  for (const entry of PUBLISHED_COPIES) {
+    const from = path.join(PACKAGE_ROOT, entry)
+    const to = path.join(root, entry)
+    fs.mkdirSync(path.dirname(to), { recursive: true })
+    fs.cpSync(from, to, { recursive: true })
+  }
 }
 
 /** Run the shipped gate in the fixture and return its exit code and output. */

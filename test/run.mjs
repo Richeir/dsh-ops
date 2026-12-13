@@ -18,7 +18,10 @@
  * @module dsh-ops/test/run
  */
 
-import { readdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { fixtureOwnerSid } from './lib/fixture-owner.mjs'
 import { runPool, runSuite, testJobs } from './lib/suite-runner.mjs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -98,8 +101,11 @@ try { jobs = testJobs() } catch (error) {
 const COLD_PAYLOAD_SUITES = new Set(['niubash-consumer.test.mjs', 'niubash-payload-integration.test.mjs',
   'niubash-preparation.test.mjs', 'niubash-security-host.test.mjs'])
 // Measured Windows long tail: start expensive independent suites before the short tail.
-const HEAVY = ['permissions', 'bash-ipc', 'niubash-preparation', 'niubash-security-host',
-  'wsl-readonly', 'bin', 'niubash-payload-integration', 'release-tar-modes', 'prepack', 'ptc', 'file-operations']
+const HEAVY = ['permissions', 'permissions-matrix', 'bash-ipc', 'release-tar-modes', 'native-result',
+  'context-read-dedup', 'niubash-faces-consistency', 'niubash-preparation', 'file-operations', 'ptc',
+  'file-metadata', 'ptc-composition', 'ptc-cost-accounts', 'bin', 'package-source', 'discovery-composition',
+  'ptc-two-tier-matrix', 'pwsh-upgrade', 'resident-switch', 'bash-ipc-roots', 'ptc-directory',
+  'niubash-security-host', 'niubash-payload-integration', 'wsl-readonly', 'prepack']
 const weight = suite => {
   const index = HEAVY.indexOf(path.basename(suite).replace(/\.test\.mjs$/, ''))
   return index === -1 ? HEAVY.length : index
@@ -109,36 +115,75 @@ const EXCLUSIVE = new Set([
   // Only prepack rebuilds shared lib/; other Niubash suites copy into their own DSH_HOME.
   'niubash-consumer.test.mjs',
 ])
+function detectWindowsFixtureOwner() {
+  if (process.platform !== 'win32') return {}
+  if (process.env.DSH_OPS_FIXTURE_OWNER_NEEDED !== undefined) return {}
+  const system32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+  const probe = spawnSync(path.join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
+  const sid = fixtureOwnerSid(probe)
+  if (!sid) return {}
+  const probeDir = mkdtempSync(path.join(tmpdir(), 'dsh-ops-owner-probe-'))
+  try {
+    const owner = spawnSync(path.join(system32, 'WindowsPowerShell/v1.0/powershell.exe'), [
+      '-NoProfile', '-NonInteractive', '-Command',
+      "$ErrorActionPreference='Stop'; [System.IO.Directory]::GetAccessControl($env:DSH_OPS_PROBE_DIR).GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+    ], { encoding: 'utf8', env: { ...process.env, DSH_OPS_PROBE_DIR: probeDir } })
+    if (owner.status === 0) {
+      const actual = owner.stdout.trim()
+      if (actual === sid) return { DSH_OPS_FIXTURE_OWNER_NEEDED: '0' }
+      if (/^S-1-/.test(actual)) return { DSH_OPS_FIXTURE_OWNER_NEEDED: '1', DSH_OPS_FIXTURE_OWNER_SID: sid }
+    }
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true })
+  }
+  return { DSH_OPS_FIXTURE_OWNER_SID: sid }
+}
+
 const started = Date.now()
 const durations = []
+const ownerEnv = detectWindowsFixtureOwner()
+const compileCacheDir = !process.env.NODE_COMPILE_CACHE
+  ? mkdtempSync(path.join(tmpdir(), 'dsh-ops-compile-cache-'))
+  : undefined
+const sharedEnv = {
+  ...(bashFixture ? { DSH_OPS_TEST_BASH: bashFixture } : {}),
+  ...ownerEnv,
+  ...(compileCacheDir ? { NODE_COMPILE_CACHE: compileCacheDir } : {}),
+}
 console.log(`dsh-ops test: ${selected.length} suites, ${jobs} worker(s); exclusive suites run afterwards`)
 
-await runPool(selected, { jobs, exclusive: EXCLUSIVE, run: async suite => {
-  const label = path.basename(suite)
-  const result = await runSuite(suite, { cwd: root,
-    env: bashFixture ? { DSH_OPS_TEST_BASH: bashFixture } : {},
-    timeoutMs: SUITE_TIMEOUT_MS ?? (COLD_PAYLOAD_SUITES.has(label) ? 300_000 : 120_000) })
-  const { status, timedOut, durationMs, output } = result
-  durations.push({ label, durationMs })
-  process.stdout.write(`\n=== ${label} (${(durationMs / 1000).toFixed(2)}s)\n${output}${output.endsWith('\n') || !output ? '' : '\n'}`)
-  if (status === SKIPPED_EXIT && !timedOut) {
-    if (requireRuntime && !isAllowedSkip(label)) {
-      // A skip is the suite's way of saying "this environment cannot answer".
-      // When the caller has said the runtime is required, that is a failure —
-      // at both layers, so neither one alone can turn it back into a pass.
-      failed += 1
-      console.error(`--- ${label} skipped while DSH_OPS_REQUIRE_RUNTIME=1`)
+try {
+  await runPool(selected, { jobs, exclusive: EXCLUSIVE, run: async suite => {
+    const label = path.basename(suite)
+    const result = await runSuite(suite, { cwd: root,
+      env: sharedEnv,
+      timeoutMs: SUITE_TIMEOUT_MS ?? (COLD_PAYLOAD_SUITES.has(label) ? 300_000 : 120_000) })
+    const { status, timedOut, durationMs, output } = result
+    durations.push({ label, durationMs })
+    process.stdout.write(`\n=== ${label} (${(durationMs / 1000).toFixed(2)}s)\n${output}${output.endsWith('\n') || !output ? '' : '\n'}`)
+    if (status === SKIPPED_EXIT && !timedOut) {
+      if (requireRuntime && !isAllowedSkip(label)) {
+        // A skip is the suite's way of saying "this environment cannot answer".
+        // When the caller has said the runtime is required, that is a failure —
+        // at both layers, so neither one alone can turn it back into a pass.
+        failed += 1
+        console.error(`--- ${label} skipped while DSH_OPS_REQUIRE_RUNTIME=1`)
+        return
+      }
+      skipped += 1
+      console.log(`--- ${label} skipped`)
       return
     }
-    skipped += 1
-    console.log(`--- ${label} skipped`)
-    return
+    if (status !== 0 || timedOut) {
+      failed += 1
+      console.error(`--- ${label} exited ${status}${timedOut ? ' (timeout)' : ''}`)
+    }
+  } })
+} finally {
+  if (compileCacheDir) {
+    try { rmSync(compileCacheDir, { recursive: true, force: true }) } catch {}
   }
-  if (status !== 0 || timedOut) {
-    failed += 1
-    console.error(`--- ${label} exited ${status}${timedOut ? ' (timeout)' : ''}`)
-  }
-} })
+}
 
 console.log('\n10 slowest suites:')
 for (const { label, durationMs } of durations.sort((a, b) => b.durationMs - a.durationMs).slice(0, 10)) {

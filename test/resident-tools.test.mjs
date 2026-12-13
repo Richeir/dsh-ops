@@ -3,11 +3,10 @@ import { selectExecutor, executeCall, prepareStep } from './lib/executor.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getEncoding } from 'js-tiktoken'
-import { startupAssessment } from '../bench/gates/integrity.mjs'
 import * as fileModule from '../lib/components/file/index.js'
 import { publicToolName } from '../lib/policy.js'
 import { NativeFileTools } from '../lib/file/runtime.js'
-import { NATIVE_FILE_TOOLS } from '../lib/capabilities/registry.js'
+import { NATIVE_FILE_TOOLS, NATIVE_RESIDENT_FILE_TOOLS } from '../lib/capabilities/registry.js'
 import { DISCOVERABLE_TOOLS } from '../lib/discovery/config.js'
 import { bashToolDefinition } from '../lib/shells/tool.js'
 import { hostBashDefinition } from '../lib/shells/host-tool.js'
@@ -48,6 +47,19 @@ async function assertDeferredDirectory(ctx, agent, assembly, eligible) {
 const measure = tools => {
   const wire = JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters })))
   return { tokens: getEncoding('cl100k_base').encode(wire).length, bytes: Buffer.byteLength(wire) }
+}
+function startupAssessment(tools, platform = process.platform) {
+  const expected = [...NATIVE_RESIDENT_FILE_TOOLS, 'discover_tools', ...(platform === 'win32' ? ['bash'] : [])].map(publicToolName).sort()
+  const names = tools.map(tool => tool.name), actual = new Set(names)
+  const missing = expected.filter(name => !actual.has(name)), unexpected = names.filter(name => !expected.includes(name))
+  const duplicates = names.filter((name, index) => names.indexOf(name) !== index)
+  const bash = tools.find(tool => tool.name === publicToolName('bash'))
+  const shellReady = platform !== 'win32' || Boolean(bash?.parameters?.required?.includes('description')
+    && bash.parameters.properties?.run_in_background?.type === 'boolean')
+  const ready = missing.length === 0 && unexpected.length === 0 && duplicates.length === 0 && shellReady
+  const gatedTools = tools.filter(tool => tool.name !== publicToolName('bash'))
+  const measurement = measure(tools), gatedMeasurement = measure(gatedTools)
+  return { status: !ready ? 'blocked' : gatedMeasurement.tokens <= 400 ? 'passed' : 'failed', measurement, gatedMeasurement }
 }
 async function mount(config) {
   const host = await bootDiscoveryHost(config)

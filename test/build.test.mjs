@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { CPU_PROCESS_TIMEOUT_MS, assert, test, report, PACKAGE_ROOT, withTempDir } from './lib/harness.mjs'
+import { CPU_PROCESS_TIMEOUT_MS, TEST_HOME, assert, test, report, PACKAGE_ROOT, withTempDir } from './lib/harness.mjs'
 
 function write(root, name, content) {
   const file = path.join(root, name)
@@ -11,18 +11,31 @@ function write(root, name, content) {
   fs.writeFileSync(file, content)
 }
 
+let sharedModules
+function linkOrCopyModules(target) {
+  try {
+    fs.symlinkSync(path.join(PACKAGE_ROOT, 'node_modules'), target, process.platform === 'win32' ? 'junction' : 'dir')
+    return
+  } catch {
+    if (!sharedModules) {
+      sharedModules = path.join(TEST_HOME, 'shared-build-node_modules')
+      fs.mkdirSync(sharedModules, { recursive: true })
+      for (const name of ['typescript', '@types/node', 'undici-types', 'yaml']) {
+        fs.cpSync(path.join(PACKAGE_ROOT, 'node_modules', name),
+          path.join(sharedModules, name), { recursive: true })
+      }
+    }
+    fs.cpSync(sharedModules, target, { recursive: true })
+  }
+}
+
 function fixture(root) {
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true })
-  fs.mkdirSync(path.join(root, 'node_modules'), { recursive: true })
   fs.copyFileSync(path.join(PACKAGE_ROOT, 'scripts/build.mjs'), path.join(root, 'scripts/build.mjs'))
   fs.copyFileSync(path.join(PACKAGE_ROOT, 'tsconfig.json'), path.join(root, 'tsconfig.json'))
   write(root, 'scripts/lib/build/client.mjs', fs.readFileSync(path.join(PACKAGE_ROOT, 'scripts/lib/build/client.mjs')))
   write(root, 'cordis.patch.yml', fs.readFileSync(path.join(PACKAGE_ROOT, 'cordis.patch.yml')))
-  // Copies also work in Windows sandboxes where directory junctions are unavailable.
-  for (const name of ['typescript', '@types/node', 'undici-types', 'yaml']) {
-    fs.cpSync(path.join(PACKAGE_ROOT, 'node_modules', name),
-      path.join(root, 'node_modules', name), { recursive: true })
-  }
+  linkOrCopyModules(path.join(root, 'node_modules'))
   write(root, 'package.json', JSON.stringify({ name: 'build-fixture', private: true, type: 'module' }))
 }
 

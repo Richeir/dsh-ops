@@ -98,11 +98,18 @@ export { assert }
 let fixtureOwner
 export function ownWindowsFixture(directory) {
   if (process.platform !== 'win32') return
+  if (process.env.DSH_OPS_FIXTURE_OWNER_NEEDED === '0') return
   const system32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
   if (!fixtureOwner) {
-    const probe = spawnSync(path.join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
-    fixtureOwner = fixtureOwnerSid(probe)
-    if (!fixtureOwner) throw new Error(`Cannot identify fixture owner: ${probe.stderr}`)
+    const precomputed = process.env.DSH_OPS_FIXTURE_OWNER_SID
+    if (precomputed) {
+      fixtureOwner = fixtureOwnerSid({ status: 0, signal: null, stdout: `"env","${precomputed}"\r\n`, stderr: '' })
+    }
+    if (!fixtureOwner) {
+      const probe = spawnSync(path.join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
+      fixtureOwner = fixtureOwnerSid(probe)
+      if (!fixtureOwner) throw new Error(`Cannot identify fixture owner: ${probe.stderr}`)
+    }
   }
   // Elevated hosted runners default to Administrators as owner. Change only the
   // directory this test created; never repair a user's workspace to make a test pass.
@@ -157,6 +164,14 @@ export async function waitFor(condition, { timeoutMs = 30_000, intervalMs = 50, 
     if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`)
     await wait(intervalMs)
   }
+}
+
+/** Run async task thunks with bounded concurrency. */
+export async function runConcurrent(tasks, limit = 4) {
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    while (next < tasks.length) await tasks[next++]()
+  }))
 }
 
 /** Let every queued microtask and macrotask settle. */

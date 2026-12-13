@@ -501,7 +501,7 @@ await test('projection and fold are pure enough to pin without a filesystem', ()
   assert.equal(trimmed.verify.degraded, false, 'a view trim is reported in limits, not invented as verifier failure')
 })
 
-await test('the documented metric names are the bench schema names where the two describe the same fact', async () => {
+await test('the documented metric names match the panel schema contract', async () => {
   await withTempDir('panel-schema', async (cwd) => {
     const collector = createPanelCollector({ config: resolvePanelConfig({ capture: true }), env: SYNTHETIC_HOME, now: () => 1 })
     const session = sessionFixture(cwd, 'schema-1')
@@ -516,31 +516,30 @@ await test('the documented metric names are the bench schema names where the two
     await waitFor(() => fs.existsSync(data), { what: 'the merged JSON' })
     const document = JSON.parse(fs.readFileSync(data, 'utf8'))
 
-    const schema = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'bench', 'run.schema.json'), 'utf8'))
-    const usageProperties = Object.keys(schema.$defs.usage.properties)
+    const coreUsage = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']
+    const requiredUsage = [...coreUsage, 'grandTotal']
+    const allowedUsage = [...requiredUsage, 'reasoningTokens', 'totalTokens']
     for (const key of Object.keys(document.metrics.usage)) {
-      assert.ok(usageProperties.includes(key), `usage.${key} is not a bench/run.schema.json usage name`)
+      assert.ok(allowedUsage.includes(key), `usage.${key} is not a documented usage field`)
     }
-    for (const key of schema.$defs.usage.required) {
-      assert.ok(key in document.metrics.usage, `usage.${key} is required by the schema`)
+    for (const key of requiredUsage) {
+      assert.ok(key in document.metrics.usage, `usage.${key} is required by the panel schema`)
     }
     assert.equal(
       document.metrics.usage.grandTotal,
-      ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']
-        .reduce((total, key) => total + document.metrics.usage[key], 0),
-      'grandTotal is the four core buckets, exactly as the schema defines it',
+      coreUsage.reduce((total, key) => total + document.metrics.usage[key], 0),
+      'grandTotal is the sum of the four core buckets',
     )
-    // Every metric this document writes is a schema metric name, except the two
-    // deliberate differences the P14 PR lists (a live capture has no `exit`, and
-    // `malformed` is this document's one-line count of unusable append records).
-    const documentedDifferences = new Set(['malformed', 'endedAt'])
-    const metricProperties = Object.keys(schema.$defs.metrics.properties)
+    const allowedMetrics = new Set([
+      'format', 'sessionId', 'startedAt', 'endedAt', 'durationMs',
+      'turns', 'steps', 'stepsWithUsage', 'toolCalls', 'toolErrors',
+      'textChars', 'thinkingChars', 'eventCount', 'usageReported',
+      'toolCallsByName', 'usage', 'usageBucketsSeen', 'turnEndReason', 'malformed',
+    ])
     for (const key of Object.keys(document.metrics)) {
-      assert.ok(metricProperties.includes(key) || documentedDifferences.has(key), `metrics.${key} has no bench counterpart and is not declared`)
+      assert.ok(allowedMetrics.has(key), `metrics.${key} is not in the documented panel schema`)
     }
-    assert.deepEqual(schema.$defs.usage.required.filter((key) => key !== 'grandTotal').sort(), ['cacheReadTokens', 'cacheWriteTokens', 'inputTokens', 'outputTokens'])
-    assert.ok(schema.properties.events.properties.layout.enum.includes(document.events.layout))
-    assert.ok(schema.$defs.result.properties.events, 'the result row still owns its own event reference')
+    assert.ok(['ndjson-per-run', 'merged'].includes(document.events.layout))
     await collector.dispose()
   })
 })

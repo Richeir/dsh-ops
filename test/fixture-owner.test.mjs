@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fixtureOwnerSid } from './lib/fixture-owner.mjs'
-import { assert, test, report, withTempDir } from './lib/harness.mjs'
+import { assert, test, report, withTempDir, ownWindowsFixture } from './lib/harness.mjs'
 
 const traditional = 'S-1-5-21-100-200-300-1001'
 const entra = 'S-1-12-1-100-200-300-400'
@@ -66,6 +66,30 @@ if (process.platform === 'win32') {
     assert.equal(owner.stdout.trim() === sid, true, 'temporary fixture owner must equal current SID')
     fs.writeFileSync(path.join(directory, 'fixture.txt'), 'fixture')
     assert.equal(fs.readFileSync(path.join(directory, 'fixture.txt'), 'utf8'), 'fixture')
+  }))
+  await test('ownWindowsFixture respects precomputed runner hints without breaking ownership', () => withTempDir('fixture-owner-env', directory => {
+    const system32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+    const identity = spawnSync(path.join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
+    const sid = fixtureOwnerSid(identity)
+    assert.ok(sid)
+    const savedNeeded = process.env.DSH_OPS_FIXTURE_OWNER_NEEDED
+    const savedSid = process.env.DSH_OPS_FIXTURE_OWNER_SID
+    try {
+      process.env.DSH_OPS_FIXTURE_OWNER_NEEDED = '1'
+      process.env.DSH_OPS_FIXTURE_OWNER_SID = sid
+      ownWindowsFixture(directory)
+      const owner = spawnSync(path.join(system32, 'WindowsPowerShell/v1.0/powershell.exe'), [
+        '-NoProfile', '-NonInteractive', '-Command',
+        "$ErrorActionPreference='Stop'; [System.IO.Directory]::GetAccessControl($env:DSH_OPS_FIXTURE_OWNER_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
+      ], { encoding: 'utf8', env: { ...process.env, DSH_OPS_FIXTURE_OWNER_PATH: directory } })
+      assert.equal(owner.status, 0)
+      assert.equal(owner.stdout.trim(), sid)
+    } finally {
+      if (savedNeeded === undefined) delete process.env.DSH_OPS_FIXTURE_OWNER_NEEDED
+      else process.env.DSH_OPS_FIXTURE_OWNER_NEEDED = savedNeeded
+      if (savedSid === undefined) delete process.env.DSH_OPS_FIXTURE_OWNER_SID
+      else process.env.DSH_OPS_FIXTURE_OWNER_SID = savedSid
+    }
   }))
 } else {
   console.log('Windows fixture ownership unavailable: requires Windows whoami/icacls; pure parser checks still run')
